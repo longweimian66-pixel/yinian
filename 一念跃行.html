@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>一念跃行</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{overflow:hidden;background:#18122b}
+canvas{display:block;margin:0 auto}
+.info{
+  position:absolute;top:16px;left:16px;color:#fff;
+  font-family:sans-serif;text-shadow:0 0 6px #8844ff;
+}
+.overtip{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(0,0,0,0.75);color:white;flex-direction:column;gap:12px;
+  font-size:22px;display:none;
+}
+button{padding:10px 24px;border:none;border-radius:99px;background:#7b4cd6;color:#fff;font-size:18px}
+</style>
+</head>
+<body>
+<div class="info">
+  <div>分数：<span id="score">0</span></div>
+  <div>最高分：<span id="best">0</span></div>
+</div>
+<div class="overtip" id="gameOverTip">
+  <div>一念坠入虚空</div>
+  <div>本次得分：<span id="finalScore">0</span></div>
+  <button id="restartBtn">重新跃行</button>
+</div>
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const overTip = document.getElementById('gameOverTip');
+const finalScoreEl = document.getElementById('finalScore');
+const restartBtn = document.getElementById('restartBtn');
+
+let W,H;
+function resize(){
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W; canvas.height = H;
+}
+resize();
+window.addEventListener('resize',resize);
+
+// ========= 程式繪製 Q版一念 (不依賴外部圖片) =========
+function drawPlayerSprite(ctx,x,y,scale){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.scale(scale,scale);
+  // 頭
+  ctx.fillStyle="#ffdfd0";
+  ctx.beginPath();
+  ctx.arc(0,0,28,0,Math.PI*2);
+  ctx.fill();
+  // 銀灰長頭髮
+  ctx.fillStyle="#c2c2d8";
+  ctx.beginPath();
+  ctx.arc(0,-4,30,Math.PI*1.1, Math.PI*1.9);
+  ctx.fill();
+  ctx.fillRect(-26,0,10,32);
+  ctx.fillRect(16,0,10,32);
+  // 黑色惡魔角
+  ctx.fillStyle="#22222c";
+  ctx.beginPath();
+  ctx.moveTo(-18,-24); ctx.lineTo(-12,-42); ctx.lineTo(-6,-24); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(18,-24); ctx.lineTo(12,-42); ctx.lineTo(6,-24); ctx.closePath(); ctx.fill();
+  // 金色眼睛
+  ctx.fillStyle="#ffd033";
+  ctx.beginPath(); ctx.ellipse(-9,-4,4,5,0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(9,-4,4,5,0,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle="#111";
+  ctx.beginPath(); ctx.arc(-9,-4,2,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(9,-4,2,0,Math.PI*2); ctx.fill();
+  // 簡單身體
+  ctx.fillStyle="#302c44";
+  ctx.fillRect(-14,26,28,34);
+  ctx.restore();
+}
+
+// 繪製小蝙蝠伴靈
+function drawBatSprite(ctx,x,y,scale){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.scale(scale,scale);
+  ctx.fillStyle="#1a1a28";
+  ctx.beginPath();
+  ctx.ellipse(0,0,12,8,0,0,Math.PI*2);ctx.fill();
+  // 翅膀
+  ctx.beginPath();
+  ctx.moveTo(-8,0); ctx.quadraticCurveTo(-28,-18, -22,8); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(8,0); ctx.quadraticCurveTo(28,-18, 22,8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+// 等軸測轉換
+function iso(cx,cy){
+  return {
+    x: (cx - cy)*0.866,
+    y: (cx + cy)*0.5
+  }
+}
+
+// 遊戲狀態
+let state = "ready"; // ready / charge / jump / over
+let score = 0;
+let best = Number(localStorage.getItem("yinianBest")) || 0;
+bestEl.textContent = best;
+
+const MAX_CHARGE = 1200;
+const MIN_JUMP = 70;
+const MAX_JUMP = 220;
+let chargeStart = 0;
+
+let player = {
+  wx:0, wy:0, z:0,
+  startWX:0, startWY:0,
+  targetWX:0, targetWY:0,
+  jumpT:0, rot:0, scaleY:1
+};
+
+let platforms = [];
+
+// 平台建構
+function makePlatform(wx,wy,type="normal"){
+  return {wx,wy,r:50,type,color:type==="gift"?"#c988ff":"#4a3b70"}
+}
+
+function initGame(){
+  score = 0; scoreEl.textContent = score;
+  state = "ready";
+  platforms = [];
+  const start = makePlatform(0,0,"normal");
+  platforms.push(start);
+  player.wx = start.wx; player.wy = start.wy; player.z = 0;
+  player.scaleY = 1; player.rot = 0;
+  addNextPlatform();
+  overTip.style.display = "none";
+}
+
+function addNextPlatform(){
+  const last = platforms.at(-1);
+  const ang = Math.random()*Math.PI*2;
+  const dist = MIN_JUMP + Math.random()*(MAX_JUMP-MIN_JUMP);
+  const nx = last.wx + Math.cos(ang)*dist;
+  const ny = last.wy + Math.sin(ang)*dist;
+  const isGift = Math.random() < 0.18;
+  platforms.push(makePlatform(nx, ny, isGift?"gift":"normal"));
+}
+
+// 輸入監聽
+function startCharge(){
+  if(state !== "ready") return;
+  state = "charge";
+  chargeStart = performance.now();
+}
+function releaseCharge(){
+  if(state !== "charge") return;
+  const dt = Math.min(MAX_CHARGE, performance.now() - chargeStart);
+  const ratio = dt / MAX_CHARGE;
+  const power = MIN_JUMP + ratio*(MAX_JUMP-MIN_JUMP);
+  const cur = {wx:player.wx, wy:player.wy};
+  const target = platforms.at(-1);
+  const dx = target.wx - cur.wx;
+  const dy = target.wy - cur.wy;
+  const len = Math.hypot(dx,dy);
+  if(len < 1) return;
+  const vx = dx / len * power;
+  const vy = dy / len * power;
+  player.startWX = cur.wx;
+  player.startWY = cur.wy;
+  player.targetWX = cur.wx + vx;
+  player.targetWY = cur.wy + vy;
+  player.jumpT = 0;
+  state = "jump";
+}
+
+window.addEventListener('keydown',e=>{
+  if(e.code === "Space") startCharge();
+})
+window.addEventListener('keyup',e=>{
+  if(e.code === "Space") releaseCharge();
+})
+canvas.addEventListener('mousedown',startCharge);
+canvas.addEventListener('mouseup',releaseCharge);
+canvas.addEventListener('touchstart',e=>{e.preventDefault();startCharge()});
+canvas.addEventListener('touchend',e=>{e.preventDefault();releaseCharge()});
+restartBtn.onclick = initGame;
+
+// 遊戲更新
+function update(){
+  if(state === "charge"){
+    const t = performance.now() - chargeStart;
+    const r = Math.min(1, t / MAX_CHARGE);
+    player.scaleY = 1 - r * 0.35;
+    return;
+  }
+  if(state === "jump"){
+    player.jumpT += 0.022;
+    const p = player.jumpT;
+    if(p >= 1){
+      // 落地判定
+      player.wx = player.targetWX;
+      player.wy = player.targetWY;
+      player.z = 0;
+      player.rot = 0;
+      player.scaleY = 1;
+      const landingPlat = platforms.at(-1);
+      const d = Math.hypot(player.wx - landingPlat.wx, player.wy - landingPlat.wy);
+      if(d < landingPlat.r){
+        // 成功落地
+        score += landingPlat.type === "gift" ? 20 : 10;
+        scoreEl.textContent = score;
+        if(score > best){
+          best = score;
+          localStorage.setItem("yinianBest", best);
+          bestEl.textContent = best;
+        }
+        addNextPlatform();
+        state = "ready";
+      }else{
+        // 掉落
+        state = "over";
+        finalScoreEl.textContent = score;
+        overTip.style.display = "flex";
+      }
+      return;
+    }
+    // 拋物線跳躍
+    player.wx = player.startWX + (player.targetWX - player.startWX)*p;
+    player.wy = player.startWY + (player.targetWY - player.startWY)*p;
+    player.z = Math.sin(p * Math.PI) * 90;
+    player.rot += 0.12;
+    player.scaleY = 1;
+  }
+}
+
+// 繪製
+function draw(){
+  // 背景漸層
+  const bg = ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,"#201738");
+  bg.addColorStop(1,"#0f0a20");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,W,H);
+
+  const offsetX = W/2;
+  const offsetY = H*0.35;
+
+  // 繪製平台
+  for(const pl of platforms){
+    const i = iso(pl.wx, pl.wy);
+    const x = offsetX + i.x;
+    const y = offsetY + i.y;
+    ctx.fillStyle = pl.color;
+    ctx.beginPath();
+    const s = pl.r * 0.7;
+    ctx.moveTo(x, y - s*0.5);
+    ctx.lineTo(x + s, y);
+    ctx.lineTo(x, y + s*0.5);
+    ctx.lineTo(x - s, y);
+    ctx.closePath();
+    ctx.fill();
+    if(pl.type === "gift"){
+      ctx.fillStyle = "#fff8";
+      ctx.font = "22px sans-serif";
+      ctx.fillText("✦", x-11, y+7);
+    }
+  }
+
+  // 一念角色
+  const pi = iso(player.wx, player.wy);
+  const px = offsetX + pi.x;
+  const py = offsetY + pi.y - player.z;
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.scale(1, player.scaleY);
+  ctx.rotate(player.rot);
+  drawPlayerSprite(ctx,0,0,0.85);
+  ctx.restore();
+
+  // 小蝙蝠伴靈
+  const batOff = {x:36, y:-26 - player.z*0.2};
+  drawBatSprite(ctx, px+batOff.x, py+batOff.y, 1.0);
+}
+
+function loop(){
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+initGame();
+loop();
+</script>
+</body>
+</html>
